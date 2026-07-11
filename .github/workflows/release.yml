@@ -1,0 +1,176 @@
+name: Release
+
+# 推送 tag v* 时自动构建 Windows 产物并创建 GitHub Release。
+# 也可在 Actions 页手动 Run workflow（可填 tag 名）。
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要创建/构建的 tag（如 v0.1.0）；留空则用当前 ref 的 tag'
+        required: false
+        type: string
+      prerelease:
+        description: '标记为 pre-release'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-windows:
+    name: Build & Release (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version / tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v$(node -p "require('./package.json').version")"
+            echo "No tag on ref; defaulting to package.json version -> ${TAG}"
+          fi
+          case "$TAG" in
+            v*) VERSION="${TAG#v}" ;;
+            *) VERSION="$TAG"; TAG="v${VERSION}" ;;
+          esac
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Using tag=${TAG} version=${VERSION}"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Install Tauri CLI
+        run: npm install -D @tauri-apps/cli@^2
+
+      - name: Sync package / tauri version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.meta.outputs.version }}"
+          node -e "
+            const fs = require('fs');
+            const v = process.env.VERSION;
+            const pkg = JSON.parse(fs.readFileSync('package.json','utf8'));
+            pkg.version = v;
+            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+            const confPath = 'src-tauri/tauri.conf.json';
+            const conf = JSON.parse(fs.readFileSync(confPath,'utf8'));
+            conf.version = v;
+            conf.bundle = conf.bundle || {};
+            conf.bundle.active = true;
+            fs.writeFileSync(confPath, JSON.stringify(conf, null, 2) + '\n');
+            const cargoPath = 'src-tauri/Cargo.toml';
+            let cargo = fs.readFileSync(cargoPath,'utf8');
+            cargo = cargo.replace(/^version = \".*\"/m, 'version = \"' + v + '\"');
+            fs.writeFileSync(cargoPath, cargo);
+            console.log('Synced version to', v);
+          "
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+
+      - name: Verify (typecheck + next build)
+        run: npm run verify
+
+      - name: Decode Windows code-signing certificate
+        if: ${{ env.WINDOWS_CERTIFICATE != '' }}
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "codesign"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $pfx = Join-Path $dir "windows-codesign.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          echo "WINDOWS_CERTIFICATE_PATH=$pfx" >> $env:GITHUB_ENV
+          echo "Decoded PFX to $pfx"
+
+      - name: Build Tauri (Windows) & create Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 可选：Tauri updater 签名
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: .
+          tagName: ${{ steps.meta.outputs.tag }}
+          releaseName: 'CC Gateway Lite ${{ steps.meta.outputs.tag }}'
+          releaseBody: |
+            ## CC Gateway Lite ${{ steps.meta.outputs.tag }}
+
+            ### 安装说明（Windows）
+            1. 下载下方 **Windows** 安装包（`.msi` 或 `.exe`）。
+            2. 如提示 SmartScreen，选择“仍要运行”（未配置代码签名时会出现）。
+            3. 安装后可从开始菜单启动 **CC Gateway Lite**。
+            4. 首次使用请配置管理端 Token 与上游 Provider（见 README）。
+
+            ### 变更
+            - 由 GitHub Actions 在 tag `${{ steps.meta.outputs.tag }}` 自动构建。
+            - 详细提交记录见该 tag 与 `main` 的对比。
+
+            ### 校验
+            - `npm run verify`（typecheck + Next.js build）已通过
+            - Tauri Windows bundle 由 `windows-latest` runner 生成
+
+            ### 备注
+            - 本机无需安装 Rust/WebView2；产物在 CI 中生成。
+            - 若 Release 附件为空，请检查 Actions 日志中的 `src-tauri` 构建段。
+          releaseDraft: false
+          prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || false }}
+          args: --config src-tauri/tauri.conf.json
+          # Windows 代码签名（Secrets 未配置时留空，action 会跳过签名）
+          certificate: ${{ secrets.WINDOWS_CERTIFICATE }}
+          certificatePassword: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          includeDebug: false
+          includeRelease: true
+
+      - name: Cleanup certificate
+        if: always() && env.WINDOWS_CERTIFICATE_PATH != ''
+        shell: pwsh
+        run: |
+          if (Test-Path $env:WINDOWS_CERTIFICATE_PATH) {
+            Remove-Item -Force $env:WINDOWS_CERTIFICATE_PATH
+          }
+
+  # 可选：以后扩展 Linux/macOS 时复制本 job 改 runs-on 即可
+  # release-linux:
+  #   runs-on: ubuntu-22.04
+  #   ...

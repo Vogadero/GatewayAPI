@@ -1,0 +1,43 @@
+﻿{
+  "name": "cc-gateway-lite",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev -p 13500",
+    "build": "next build",
+    "start": "next start -p 13500",
+    "typecheck": "tsc --noEmit",
+    "verify": "npm run typecheck && npm run build",
+    "tauri:dev": "npx tauri dev",
+    "tauri:build": "npx tauri build",
+    "release:tag": "bash scripts/release.sh"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.17.4",
+    "@radix-ui/react-slot": "latest",
+    "class-variance-authority": "latest",
+    "clsx": "latest",
+    "date-fns": "latest",
+    "drizzle-orm": "^0.45.2",
+    "lucide-react": "latest",
+    "nanoid": "latest",
+    "next": "latest",
+    "nodemailer": "^7.0.13",
+    "react": "latest",
+    "react-dom": "latest",
+    "recharts": "latest",
+    "tailwind-merge": "latest",
+    "zod": "latest"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "latest",
+    "@types/node": "latest",
+    "@types/nodemailer": "^6.4.24",
+    "@types/react": "latest",
+    "@types/react-dom": "latest",
+    "drizzle-kit": "^0.31.10",
+    "tailwindcss": "latest",
+    "typescript": "latest"
+  }
+}
