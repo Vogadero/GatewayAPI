@@ -1,72 +1,57 @@
-# 代码签名证书说明（勿提交真实证书）
+# Windows 代码签名证书
 
-本目录只放**说明与模板**。真实 `.pfx` / 私钥只通过 GitHub Secrets 注入 CI，或放在本机且已被 `.gitignore` 忽略。
+本目录只存放代码签名流程说明，**不得**提交真实 `.pfx`、`.p12`、私钥、证书密码、Base64 编码证书或任何可恢复凭据。
 
-## Windows 代码签名（可选）
+## 目的
 
-GitHub Actions 的 Windows 打包任务支持使用 PFX 证书签名安装包。
+Windows Authenticode 签名可帮助用户确认安装包自签名后未被修改，并减少未签名安装包触发 SmartScreen 警告的概率。它不是恶意软件扫描、依赖审查、哈希校验或发布测试的替代方案。
 
-### 1. 准备 PFX
+## GitHub Actions Secrets
 
-- 从证书颁发机构购买/申请代码签名证书，导出为 `.pfx`
-- 或使用自签名证书做测试（用户安装时会提示不受信任）：
+发布工作流可按以下约定读取签名材料：
+
+| Secret | 内容 |
+|---|---|
+| `WINDOWS_CERTIFICATE` | PFX/PKCS#12 证书文件的 Base64 编码内容。 |
+| `WINDOWS_CERTIFICATE_PASSWORD` | 证书私钥密码。 |
+
+仅将 Secrets 配置在受保护的仓库或组织环境中，并限制哪些分支、tag 和维护者可以触发可访问这些 Secrets 的 workflow。
+
+## 配置步骤
+
+1. 从受信任的证书颁发机构取得适合 Windows Authenticode 的代码签名证书。
+2. 按 CA 要求保护证书与私钥；如使用硬件 token 或云签名服务，按服务商的 CI 集成方案配置，不要导出不可控的私钥副本。
+3. 如证书以 PFX 文件提供，在安全环境中将其 Base64 编码。
+4. 在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 中创建 `WINDOWS_CERTIFICATE` 与 `WINDOWS_CERTIFICATE_PASSWORD`。
+5. 检查 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 是否已引用这些 Secret，并确认签名步骤在未配置 Secret 时安全跳过。
+6. 用非生产版本 tag 验证 workflow，并通过 Windows 文件属性或 `signtool verify` 检查签名。
+
+PowerShell 仅用于在受控环境产生可粘贴到 Secret 的 Base64 文本：
 
 ```powershell
-# 仅本地测试用自签名（不建议用于公开发版）
-$cert = New-SelfSignedCertificate `
-  -Type CodeSigningCert `
-  -Subject "CN=CC Gateway Lite Dev" `
-  -CertStoreLocation Cert:\CurrentUser\My `
-  -KeyExportPolicy Exportable `
-  -KeySpec Signature `
-  -HashAlgorithm SHA256 `
-  -NotAfter (Get-Date).AddYears(2)
-
-$password = ConvertTo-SecureString -String "change-me" -Force -AsPlainText
-Export-PfxCertificate -Cert $cert -FilePath .\certificates\windows-codesign.pfx -Password $password
+[Convert]::ToBase64String([IO.File]::ReadAllBytes('.\codesign.pfx'))
 ```
 
-### 2. 转为 Base64（供 GitHub Secret）
+不要将命令输出保存到终端日志、聊天记录、截图或版本控制文件。
+
+## 验证
+
+在 Windows 机器下载 release 资产后，可使用 Windows SDK 提供的 `signtool`：
 
 ```powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\certificates\windows-codesign.pfx")) | Set-Clipboard
+signtool verify /pa /v '.\CC Gateway Lite_0.1.0_x64-setup.exe'
+signtool verify /pa /v '.\CC Gateway Lite_0.1.0_x64_en-US.msi'
 ```
 
-### 3. 在 GitHub 仓库配置 Secrets
+同时核验 release 附带的 SHA-256：
 
-| Secret 名 | 说明 |
-|-----------|------|
-| `WINDOWS_CERTIFICATE` | PFX 文件的 Base64 文本 |
-| `WINDOWS_CERTIFICATE_PASSWORD` | 导出 PFX 时的密码 |
-| `TAURI_SIGNING_PRIVATE_KEY` | （可选）Tauri updater 签名私钥 |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | （可选）updater 私钥密码 |
-
-> 不配置 Windows 证书时，Actions 仍会打包，只是产物未签名。
-
-### 4. 本机文件布局（可选）
-
-```text
-certificates/
-  README.md                 # 本文件
-  windows-codesign.pfx      # 真实证书（gitignore，勿提交）
-  windows-codesign.pfx.example
+```powershell
+Get-FileHash '.\CC Gateway Lite_0.1.0_x64-setup.exe' -Algorithm SHA256
 ```
 
-### 5. 与 Actions 的关系
+## 证书轮换与事故处理
 
-`.github/workflows/release.yml` 会在 Windows runner 上：
-
-1. 将 `WINDOWS_CERTIFICATE` 解码为临时 `cert.pfx`
-2. 传给 `tauri-apps/tauri-action` 的 `certificate` / `certificatePassword` 输入
-3. 任务结束后删除临时文件
-
-## macOS / Apple 公证（预留）
-
-若以后增加 macOS 产物，需要额外 Secrets：
-
-- `APPLE_CERTIFICATE`
-- `APPLE_CERTIFICATE_PASSWORD`
-- `APPLE_SIGNING_IDENTITY`
-- `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID`
-
-当前默认发版目标以 **Windows** 为主（与本机决策一致）。
+- 在证书到期前完成新证书测试并更新 GitHub Secrets。
+- 证书疑似泄露时，立即撤销或吊销受影响证书，删除或轮换相关 Secrets，并评估已发布版本。
+- 不要重写已发布 tag；通过新的 patch release 发布修复或重新签名的安装包。
+- 在 release notes 中清楚说明用户需要采取的升级或重新下载操作。

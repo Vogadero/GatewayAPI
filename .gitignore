@@ -1,3 +1,6 @@
+# local AI workspace
+.claude/
+
 # dependencies
 node_modules/
 .pnp

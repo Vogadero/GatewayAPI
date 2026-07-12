@@ -38,7 +38,7 @@ done
 VERSION="${VERSION#v}"
 TAG="v${VERSION}"
 
-if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-].*)?$ ]]; then
+if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$ ]]; then
   echo "error: version 格式应为 x.y.z，当前: $VERSION" >&2
   exit 1
 fi
@@ -54,13 +54,18 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
-echo "==> 同步 package.json / tauri.conf.json / Cargo.toml 版本为 ${VERSION}"
+echo "==> 同步 package.json / package-lock.json / tauri.conf.json / Cargo.toml 版本为 ${VERSION}"
 node -e "
   const fs = require('fs');
   const v = process.argv[1];
   const pkg = JSON.parse(fs.readFileSync('package.json','utf8'));
   pkg.version = v;
   fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+  const lockPath = 'package-lock.json';
+  const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+  lock.version = v;
+  if (lock.packages && lock.packages['']) lock.packages[''].version = v;
+  fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
   const confPath = 'src-tauri/tauri.conf.json';
   const conf = JSON.parse(fs.readFileSync(confPath,'utf8'));
   conf.version = v;
@@ -98,10 +103,10 @@ echo "----- release notes preview -----"
 cat "$CHANGELOG_FILE"
 echo "---------------------------------"
 
-if git diff --quiet -- package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml; then
+if git diff --quiet -- package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml; then
   echo "==> 版本文件无 diff（可能已是 ${VERSION}）"
 else
-  git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml
+  git add package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml
   git commit -m "chore(release): ${TAG}"
 fi
 

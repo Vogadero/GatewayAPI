@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '要创建/构建的 tag（如 v0.1.0）；留空则用当前 ref 的 tag'
+        description: '要构建的现有 v<SemVer> tag（如 v0.1.0）；留空则使用当前 ref'
         required: false
         type: string
       prerelease:
@@ -32,19 +32,24 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
 
+    env:
+      HAS_WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+      RELEASE_TAG_INPUT: ${{ inputs.tag }}
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && (startsWith(inputs.tag, 'v') && inputs.tag || format('v{0}', inputs.tag)) || github.ref }}
 
       - name: Resolve version / tag
         id: meta
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "$RELEASE_TAG_INPUT" ]; then
+            TAG="$RELEASE_TAG_INPUT"
           elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
           else
@@ -55,6 +60,10 @@ jobs:
             v*) VERSION="${TAG#v}" ;;
             *) VERSION="$TAG"; TAG="v${VERSION}" ;;
           esac
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$ ]]; then
+            echo "Tag must contain a SemVer version (for example v0.1.0): ${TAG}" >&2
+            exit 1
+          fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "Using tag=${TAG} version=${VERSION}"
@@ -75,9 +84,6 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm ci
-
-      - name: Install Tauri CLI
-        run: npm install -D @tauri-apps/cli@^2
 
       - name: Sync package / tauri version
         shell: bash
@@ -109,11 +115,10 @@ jobs:
         run: npm run verify
 
       - name: Decode Windows code-signing certificate
-        if: ${{ env.WINDOWS_CERTIFICATE != '' }}
+        if: ${{ env.HAS_WINDOWS_CERTIFICATE == 'true' }}
         shell: pwsh
         env:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           $dir = Join-Path $env:RUNNER_TEMP "codesign"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -121,6 +126,22 @@ jobs:
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
           echo "WINDOWS_CERTIFICATE_PATH=$pfx" >> $env:GITHUB_ENV
           echo "Decoded PFX to $pfx"
+
+      - name: Import Windows code-signing certificate
+        if: ${{ env.HAS_WINDOWS_CERTIFICATE == 'true' }}
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $securePassword = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $certificate = Import-PfxCertificate -FilePath $env:WINDOWS_CERTIFICATE_PATH -CertStoreLocation Cert:\CurrentUser\My -Password $securePassword
+          $thumbprint = $certificate.Thumbprint
+          $configPath = "src-tauri/tauri.conf.json"
+          $config = Get-Content -Raw $configPath | ConvertFrom-Json
+          $config.bundle.windows.certificateThumbprint = $thumbprint
+          $config | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 $configPath
+          echo "WINDOWS_CERTIFICATE_THUMBPRINT=$thumbprint" >> $env:GITHUB_ENV
+          echo "Imported code-signing certificate into the current-user store"
 
       - name: Build Tauri (Windows) & create Release
         uses: tauri-apps/tauri-action@v0
@@ -156,11 +177,26 @@ jobs:
           releaseDraft: false
           prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || false }}
           args: --config src-tauri/tauri.conf.json
-          # Windows 代码签名（Secrets 未配置时留空，action 会跳过签名）
-          certificate: ${{ secrets.WINDOWS_CERTIFICATE }}
-          certificatePassword: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
           includeDebug: false
           includeRelease: true
+
+      - name: Upload SHA-256 checksums
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $assets = Get-ChildItem -Path "src-tauri/target/release/bundle" -Recurse -File -Include *.msi,*.exe
+          if (-not $assets) {
+            throw "No MSI or EXE release assets were generated."
+          }
+          $checksums = foreach ($asset in $assets) {
+            $checksumPath = "$($asset.FullName).sha256"
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $asset.FullName).Hash.ToLowerInvariant()
+            Set-Content -NoNewline -Encoding ascii -LiteralPath $checksumPath -Value "$hash  $($asset.Name)"
+            Get-Item -LiteralPath $checksumPath
+          }
+          gh release upload $env:RELEASE_TAG $checksums.FullName --clobber
 
       - name: Cleanup certificate
         if: always() && env.WINDOWS_CERTIFICATE_PATH != ''

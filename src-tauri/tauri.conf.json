@@ -25,7 +25,7 @@
     "trayIcon": {
       "id": "main",
       "iconPath": "icons/icon.png",
-      "iconAsTemplate": true,
+      "iconAsTemplate": false,
       "tooltip": "CC Gateway Lite"
     }
   },
@@ -38,9 +38,9 @@
     "active": false,
     "targets": ["nsis", "msi"],
     "icon": [
+      "icons/icon.ico",
       "icons/32x32.png",
       "icons/128x128.png",
-      "icons/henry.w@example.net",
       "icons/icon.png"
     ],
     "windows": {

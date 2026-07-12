@@ -1,91 +1,111 @@
-# 发版与 GitHub Actions 打包
+# Windows 发版流程
 
-本仓库支持**不在本机安装 Rust/WebView2**，通过 GitHub Actions 在 Windows runner 上打包 Tauri 安装包，并自动创建 GitHub Release、写入 release notes。
+本项目通过 GitHub Actions 在 `windows-latest` 环境构建 Tauri Windows 安装包。工作流定义为 [`.github/workflows/release.yml`](../.github/workflows/release.yml)。
 
-## 已添加的文件
+> 当前仓库默认配置为在推送 `v*` tag 时自动创建 GitHub Release 并上传资产。请只在完成审核、测试和版本确认后推送 tag。
 
-| 路径 | 作用 |
-|------|------|
-| `.github/workflows/release.yml` | tag `v*` 或手动触发：构建 Windows 产物 + Release |
-| `.github/workflows/ci.yml` | PR/push：`npm run verify` |
-| `scripts/release.sh` | 本地 bump 版本、生成 notes、打 annotated tag |
-| `certificates/README.md` | 代码签名证书与 Secrets 说明 |
-| `certificates/windows-codesign.pfx.example` | 证书占位示例（非真实证书） |
+## 发版前检查
 
-## 一次性准备（你稍后上传到 GitHub 时）
-
-1. 在 GitHub 新建仓库（private/public 均可）。
-2. 本机（当前目录已 `git init` 后）：
+在创建 tag 前，本地完成以下检查：
 
 ```bash
-git remote add origin git@github.com:<your-user>/GatewayAPI.git
-git push -u origin main
+npm ci
+npm run verify
 ```
 
-3. （可选）配置代码签名 Secrets：见 `certificates/README.md`  
-   - `WINDOWS_CERTIFICATE`：PFX 的 Base64  
-   - `WINDOWS_CERTIFICATE_PASSWORD`：PFX 密码  
+还应确认：
 
-不配置证书也可以发版，安装时可能触发 SmartScreen 提示。
+- `README.md`、`README.en.md`、变更说明和版本号准确。
+- `.env.local`、真实 Token、上游 API Key、PFX 证书、备份文件和本地 `data/` 未被提交。
+- Provider Key、管理 Token、代理 Token 和 webhook URL 不出现在日志、截图或发布说明中。
+- Tauri 图标已替换为正式资源，具体见 [icons.md](icons.md)。
+- `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 的版本保持同步。
 
-4. 确保 GitHub Actions 权限：仓库 **Settings → Actions → General → Workflow permissions** 允许 **Read and write**（创建 Release 需要）。
+## 创建版本 tag
 
-## 日常发版流程
-
-### 方式 A：脚本打 tag（推荐）
-
-在 Git Bash / WSL：
+仓库提供统一版本脚本。以下命令会更新相关版本、创建提交并建立本地 annotated tag：
 
 ```bash
-# 工作区干净后
-bash scripts/release.sh 0.1.0 --notes "首个 CI 自动 Windows 包"
+bash scripts/release.sh 0.1.0 --notes "Release notes"
+```
 
-# 确认后再推送（会触发 release.yml）
-git push -u origin HEAD
+先审阅本地状态与 tag：
+
+```bash
+git status
+git log -1 --oneline
+git tag -n99 v0.1.0
+```
+
+确认无误后再推送：
+
+```bash
+git push
 git push origin v0.1.0
 ```
 
-脚本会：
+推送 `v0.1.0` 会触发 release workflow。工作流将：
 
-- 把 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 的 version 对齐
-- 提交 `chore(release): vX.Y.Z`（如有 diff）
-- 创建 **annotated tag**，message 内含 commit 列表
+1. checkout tag 对应的源码；
+2. 设置 Node.js 22、Rust stable 和 Windows C++ 构建工具；
+3. 使用 `npm ci` 安装依赖；
+4. 运行 `npm run verify`；
+5. 执行 Tauri build，生成 NSIS 和 MSI bundle；
+6. 创建 GitHub Release，并上传 `.exe`、`.msi` 及其 SHA-256 校验文件。
 
-### 方式 B：手动 tag
+## Release 资产
 
-```bash
-# 先改好版本号并 commit
-git tag -a v0.1.0 -m "CC Gateway Lite v0.1.0"
-git push origin v0.1.0
+预期资产包括：
+
+- `CC Gateway Lite_<version>_x64-setup.exe`：NSIS 安装程序。
+- `CC Gateway Lite_<version>_x64_en-US.msi`：MSI 安装程序。
+- 与每个安装包同名的 `.sha256` 文件。
+
+发布后应从 GitHub Release 下载资产，并在干净 Windows 测试机验证：
+
+1. 计算并核对 SHA-256；
+2. 安装 NSIS 包；
+3. 安装 MSI 包；
+4. 启动应用并确认窗口、托盘图标和 Dashboard 可用；
+5. 添加一个测试 Provider，执行健康检查；
+6. 发起 Anthropic 与 OpenAI-compatible 的最小请求；
+7. 验证日志、用量、成本与诊断数据；
+8. 执行卸载，确认预期的数据保留或删除行为。
+
+Windows PowerShell 校验示例：
+
+```powershell
+Get-FileHash '.\CC Gateway Lite_0.1.0_x64-setup.exe' -Algorithm SHA256
 ```
 
-### 方式 C：Actions 手动 Run
+## Windows 代码签名（可选）
 
-在 GitHub **Actions → Release → Run workflow**，填写 `tag`（如 `v0.1.0`）。适合 tag 已存在但需要重跑构建。
+如具备 Authenticode 代码签名证书，可使用 GitHub Actions Secrets 启用签名。配置方式见 [`certificates/README.md`](../certificates/README.md)。
 
-## Release 产物
+注意：
 
-成功后，在仓库 **Releases** 页应看到：
+- 未签名安装包可能显示 Windows SmartScreen 警告。
+- 代码签名能证明安装包在签名后未被篡改，但不能替代 SHA-256 校验、依赖审查或安全测试。
+- 不要将 `.pfx`、私钥密码或解码后的证书文件提交进仓库。
 
-- 标题：`CC Gateway Lite vX.Y.Z`
-- 正文：安装说明 + commits 摘要（workflow 内嵌模板；annotated tag 的 message 也会出现在 tag 页）
-- 附件：Windows `.msi` / `.exe`（由 `tauri-apps/tauri-action` 上传）
+## 失败排查
 
-## 本地不打包
+| 现象 | 首先检查 |
+|---|---|
+| `npm ci` 失败 | lockfile 与 `package.json` 是否同步，Node 版本是否为 22。 |
+| `npm run verify` 失败 | 先在本地复现并修复 TypeScript 或 Next.js build 错误。 |
+| Tauri build 失败 | 图标路径、Rust toolchain、Windows C++ Build Tools、WebView2 依赖。 |
+| Release 未创建 | tag 是否匹配 `v*`，Actions 是否有 `contents: write` 权限，仓库是否允许工作流创建 release。 |
+| 只有一种安装包 | 检查 Tauri bundle target、CI 日志和 Windows runner 的打包步骤。 |
+| 安装器触发 SmartScreen | 确认是否已配置有效代码签名；没有签名时按正常预期处理。 |
 
-`src-tauri/tauri.conf.json` 中 `bundle.active` 默认可为 `false`，避免本机误跑完整打包。  
-**CI 发版时** workflow 会临时把 `bundle.active` 设为 `true` 再构建。
+## 回滚与修复版本
 
-## 故障排查
+不要移动或强制覆盖已经发布的 tag。若发现问题：
 
-| 现象 | 处理 |
-|------|------|
-| Release 无附件 | 打开对应 workflow 日志，查看 `src-tauri` / tauri-action 错误 |
-| `contents: write` 失败 | 打开 Workflow permissions 写权限 |
-| 签名失败 | 检查 `WINDOWS_CERTIFICATE` 是否为完整 Base64、密码是否正确 |
-| 版本不一致 | 使用 `scripts/release.sh` 统一 bump |
-
-## 与本机的关系
-
-- 开发：`npm run dev` 即可，无需 Tauri。
-- 发版：只推 tag，由 GitHub Actions 产出安装包。
+1. 停止分发有问题的安装包；
+2. 在 GitHub Release 页面明确标记已知问题，必要时撤回资产；
+3. 修复源代码并重新执行验证；
+4. 使用新的 patch 版本创建新 tag，例如 `v0.1.1`；
+5. 发布新的安装包和校验值；
+6. 在 release notes 中说明受影响版本、影响范围与升级建议。
